@@ -15,8 +15,8 @@ to work; the dashboard says plainly which parts are not connected yet.
 |---|---|---|
 | The dashboard pages | `src/admin/` in the website build, route `/admin` | With the site, by Cloudflare Pages on every push to `main` |
 | Its server | `admin-worker/worker.js` → worker `customshowers-admin` | Pasted into the Cloudflare dashboard (new worker, same account) |
-| Jobs from the designer | `design-worker/worker.js` v15 → worker `customshowers-design` | Paste `design-worker/worker.paste.js` over the live worker, add the bindings |
-| Quote-form enquiries | `contact-worker/worker.js` v2 → worker `customshowers-contact` | Paste over the live worker, add the bindings, keep its secrets |
+| Jobs from the designer | `design-worker/worker.js` v16 → worker `customshowers-design` | Paste `design-worker/worker.paste.js` over the live worker, add the bindings |
+| Quote-form enquiries | `contact-worker/worker.js` v3 → worker `customshowers-contact` | Paste over the live worker, add the bindings, keep its secrets |
 | The database | Cloudflare D1 `customshowers` (id `2e9260d0-63a5-4e3b-9ed6-5adb7c3d6785`), created 3 Nov 2026 with its tables | Already exists |
 | Drawings and photos | KV namespace `customshowers-files` (id `59246ea5bf0b4f92814dd018b22c755d`) | Already exists; swap for R2 when R2 is enabled (below) |
 | Website photos | `src/content/site-images.json` and `public/images/site/` | Committed to the repo by the dashboard as you; Pages redeploys |
@@ -80,27 +80,28 @@ told so and refused. An account that is on the list but cannot push to the
 repository can look at everything and is told, on Photos, that it cannot
 publish.
 
-### 3. Deploy the design worker v15 (jobs)
+### 3. Deploy the design worker v16 (jobs)
 
 1. Workers & Pages → `customshowers-design` → Edit code → select all → paste
    `design-worker/worker.paste.js` → Deploy. The browser check should now say
-   **v15**.
+   **v16**.
 2. Settings → Bindings → add the same two bindings as above: `JOBS` →
-   `customshowers`, `FILES_KV` → `customshowers-files`.
+   `customshowers`, `FILES_KV` → `customshowers-files`. Add a **Send email**
+   binding named `EMAIL` as well.
 3. Do not touch the existing secrets.
 
 From then on every design sent from the designer is kept with its drawings
 and photos and appears under Jobs within seconds. The email still goes as it
 always has; if the database is ever unavailable the email is unaffected.
 
-### 4. Deploy the contact worker v2 (quote forms)
+### 4. Deploy the contact worker v3 (quote forms)
 
 1. Workers & Pages → `customshowers-contact` → Edit code → select all → paste
    `contact-worker/worker.js` → Deploy. A browser visit should say
-   `customshowers-contact v2`.
+   `customshowers-contact v3`.
 2. Settings → Bindings → add `JOBS` → `customshowers` and `FILES_KV` →
-   `customshowers-files`.
-3. Leave the existing secrets (`RESEND_API_KEY`, `TURNSTILE_SECRET_KEY`,
+   `customshowers-files`, and a **Send email** binding named `EMAIL`.
+3. Leave the existing secrets (`TURNSTILE_SECRET_KEY`,
    `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `ALLOWED_ORIGIN`) as they are. The
    Supabase copy keeps feeding the CRM portal when it is set and is optional.
 

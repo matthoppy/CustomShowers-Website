@@ -9,22 +9,23 @@
  * anywhere in this flow — the glazier quotes from the measurements.
  *
  * Secrets (Workers & Pages → customshowers-design → Settings → Variables):
- *   RESEND_API_KEY        required
  *   TURNSTILE_SECRET_KEY  required in production; skipped if unset
  *   GEMINI_API_KEY        optional, for photo recognition features
  *   BUSINESS_EMAIL        optional, defaults to sales@customshowers.uk
  *   FROM_EMAIL            optional, defaults to noreply@customshowers.uk
+ *   RESEND_API_KEY        optional, the old email provider: only tried when Cloudflare fails
  *
- * Bindings (Settings → Bindings), both optional. With them, every design is
- * also kept for the admin dashboard at customshowers.uk/admin; without them
- * the worker behaves exactly as before and only emails.
+ * Bindings (Settings → Bindings). EMAIL is required. With the others, every
+ * design is also kept for the admin dashboard at customshowers.uk/admin;
+ * without them the worker only emails.
+ *   EMAIL      Send email   Cloudflare Email Service, sending as customshowers.uk
  *   JOBS       D1 database  "customshowers"       — the job row
  *   FILES      R2 bucket    "customshowers-files" — drawings and photos, or
  *   FILES_KV   KV namespace "customshowers-files" — the same, where R2 is off
  */
 
 /** Bump when the code changes, so a browser visit shows which paste is live. */
-const WORKER_VERSION = "v15";
+const WORKER_VERSION = "v16";
 
 /**
  * CORS configuration: the production domain, plus Cloudflare Pages preview
@@ -82,7 +83,7 @@ const TENANT_INBOXES = {
 
 /** Two drawings, up to five measurement photos, up to four of the room. */
 const MAX_ATTACHMENTS = 12;
-/** Well inside Resend's limit, and inside what an inbox will accept. */
+/** Well inside Cloudflare's 25 MiB limit, and inside what an inbox will accept. */
 const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
 
 /** Gemini API configuration for photo recognition */
@@ -252,7 +253,7 @@ export default {
       // The cap is a total size rather than a count. Photos are downscaled in
       // the browser to roughly 200-400KB each, but a browser that could not
       // run the canvas step falls back to sending what it has, and an email
-      // Resend refuses helps nobody.
+      // the provider refuses helps nobody.
       const mailAttachments = [];
       let attachmentBytes = 0;
       for (const a of (attachments || []).slice(0, MAX_ATTACHMENTS)) {
@@ -269,11 +270,15 @@ export default {
 
       const specTable = buildSpecTable(spec?.panels || []);
 
+      // Always one address. The request is public, and a list here would let
+      // a caller aim the relay at many inboxes at once.
+      const customerEmail = String(customer.email);
+
       // To the workshop.
       await sendEmail(env, {
         from: fromAddress,
-        to: [businessEmail],
-        reply_to: customer.email,
+        to: businessEmail,
+        replyTo: customerEmail,
         subject: `${suspicious ? "[Check] " : ""}Shower design from ${customer.name}${
           customer.postcode ? ` (${customer.postcode})` : ""
         }`,
@@ -303,16 +308,23 @@ export default {
       // merely unverified challenge is not that signal: it is almost always a
       // real person behind an ad blocker, and they are expecting this email.
       if (!tooFast) {
-        await sendEmail(env, {
-          from: fromAddress,
-          to: [customer.email],
-          subject: "Your shower design — Custom Showers",
-          html: customerHtml({ customer, summary, disclaimer, specTable }),
-          // Drawings only, which are the PNGs. Posting the customer's own
-          // photos of their bathroom back to them adds megabytes and tells
-          // them nothing.
-          attachments: mailAttachments.filter((a) => a.filename.endsWith(".png")),
-        });
+        try {
+          await sendEmail(env, {
+            from: fromAddress,
+            to: customerEmail,
+            subject: "Your shower design — Custom Showers",
+            html: customerHtml({ customer, summary, disclaimer, specTable }),
+            // Drawings only, which are the PNGs. Posting the customer's own
+            // photos of their bathroom back to them adds megabytes and tells
+            // them nothing.
+            attachments: mailAttachments.filter((a) => a.filename.endsWith(".png")),
+          });
+        } catch (err) {
+          // Cloudflare refuses a bad address while we wait, where Resend took
+          // it and bounced it later. The workshop already has the design, so
+          // the customer must not be told that it failed.
+          console.error("Could not send the customer their copy", String(err));
+        }
       }
 
       return json({ success: true, jobId }, 200, corsHeaders);
@@ -324,12 +336,12 @@ export default {
       // for something the response could simply have told them.
       if (err instanceof MailError) {
         const hint =
-          err.status === 401
-            ? "The RESEND_API_KEY on this worker is missing or wrong."
-            : err.status === 403
-              ? "Resend refused the sender address — the domain in FROM_EMAIL is probably not verified."
-              : err.status === 0
-                ? "No RESEND_API_KEY is set on this worker."
+          err.code === "NOT_SET_UP"
+            ? "No EMAIL binding is set on this worker."
+            : /^E_SENDER_|^E_EMAIL_SENDING_NOT_READY$/.test(err.code)
+              ? "Cloudflare refused the sender address — the domain in FROM_EMAIL is probably not switched on in Email Service."
+              : /^E_DAILY_LIMIT_EXCEEDED$|^E_RATE_LIMIT_EXCEEDED$/.test(err.code)
+                ? "The Cloudflare sending limit has been reached."
                 : "The email provider rejected the message.";
         return json({ error: `Could not send the email. ${hint}`, detail: err.detail }, 502, corsHeaders);
       }
@@ -503,38 +515,98 @@ function rateLimited(key, max) {
 }
 
 /**
- * Thrown when the mail provider refuses the message, so the handler can report
- * something more useful than "internal server error".
+ * Thrown when the message could not be sent, so the handler can report
+ * something more useful than "internal server error". The code is
+ * Cloudflare's own (E_SENDER_DOMAIN_NOT_AVAILABLE and so on), or NOT_SET_UP.
  */
 class MailError extends Error {
-  constructor(message, status, detail) {
+  constructor(message, code, detail) {
     super(message);
-    this.status = status;
+    this.code = code;
     this.detail = detail;
   }
 }
 
-async function sendEmail(env, payload) {
-  if (!env.RESEND_API_KEY) {
-    throw new MailError("RESEND_API_KEY is not set on this worker", 0, null);
-  }
+/** "Custom Showers <noreply@customshowers.uk>" as the parts Cloudflare wants. */
+function parseAddress(value) {
+  const m = /^\s*(.*?)\s*<([^<>]+)>\s*$/.exec(value);
+  if (!m) return value.trim();
+  const name = m[1].replace(/^"|"$/g, "");
+  return name ? { email: m[2].trim(), name } : m[2].trim();
+}
 
+/** The plain text half of the email, for inboxes and spam filters that want one. */
+function htmlToText(html) {
+  return html
+    .replace(/<\/(?:p|div|h[1-6]|tr|table)>|<br\s*\/?>/gi, "\n")
+    .replace(/<\/t[dh]>/gi, "  ")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, "&")
+    .replace(/[ \t]+/g, " ")
+    .replace(/ ?\n[ \n]*/g, "\n")
+    .trim();
+}
+
+async function sendWithCloudflare(env, mail) {
+  await env.EMAIL.send({
+    from: parseAddress(mail.from),
+    to: mail.to,
+    ...(mail.replyTo ? { replyTo: mail.replyTo } : {}),
+    subject: mail.subject.replace(/\s+/g, " ").trim(),
+    html: mail.html,
+    text: htmlToText(mail.html),
+    attachments: (mail.attachments || []).map((a) => ({
+      filename: a.filename,
+      content: a.content,
+      type: contentTypeFor(a.filename),
+      disposition: "attachment",
+    })),
+  });
+}
+
+/** The old provider, kept as a spare until its account is closed. */
+async function sendWithResend(env, mail) {
   const res = await fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${env.RESEND_API_KEY}`,
     },
-    body: JSON.stringify(payload),
+    body: JSON.stringify({
+      from: mail.from,
+      to: [mail.to],
+      ...(mail.replyTo ? { reply_to: mail.replyTo } : {}),
+      subject: mail.subject,
+      html: mail.html,
+      attachments: mail.attachments,
+    }),
   });
+  if (!res.ok) throw new Error(`Resend returned ${res.status}: ${await res.text().catch(() => "")}`);
+}
 
-  if (!res.ok) {
-    const detail = await res.text().catch(() => "");
-    console.error("Resend rejected the message", res.status, detail);
-    // 401 means the key is wrong or missing; 403 usually means the sending
-    // domain is not verified in Resend. Both are setup problems worth naming.
-    throw new MailError(`Resend returned ${res.status}`, res.status, detail.slice(0, 300));
+/** Send one email. Throws a MailError when no provider would take it. */
+async function sendEmail(env, mail) {
+  let failure = new MailError("No EMAIL binding on this worker", "NOT_SET_UP", null);
+  if (env.EMAIL) {
+    try {
+      return await sendWithCloudflare(env, mail);
+    } catch (err) {
+      console.error("Cloudflare could not send the email", err?.code || "", String(err));
+      failure = new MailError("Cloudflare could not send the email", err?.code || "", String(err).slice(0, 300));
+    }
   }
+  if (env.RESEND_API_KEY) {
+    try {
+      return await sendWithResend(env, mail);
+    } catch (err) {
+      console.error("Resend could not send the email", String(err));
+    }
+  }
+  throw failure;
 }
 
 /** Escape everything that reaches the email body. All of it is user supplied. */
