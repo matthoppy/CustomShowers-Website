@@ -5,6 +5,15 @@ import { useToast } from "@/hooks/use-toast";
 
 const WORKER_URL = "https://customshowers-contact.vcwvk4sm9m.workers.dev";
 
+/** The file as base64. The browser does the encoding, so a full-size phone photo works too. */
+const toBase64 = (file: File) =>
+  new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",")[1] ?? "");
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+
 const QuoteForm = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
@@ -57,9 +66,7 @@ const QuoteForm = () => {
           setIsSubmitting(false);
           return;
         }
-        const buffer = await file.arrayBuffer();
-        const base64 = btoa(String.fromCharCode(...new Uint8Array(buffer)));
-        photo = { name: file.name, type: file.type, data: base64 };
+        photo = { name: file.name, type: file.type, data: await toBase64(file) };
       }
 
       const addressLine = formData.get("addressLine") as string;
