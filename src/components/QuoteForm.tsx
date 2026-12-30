@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from "react";
-import { Turnstile } from "@marsidev/react-turnstile";
+import { Turnstile, type TurnstileInstance } from "@marsidev/react-turnstile";
 import { Button } from "./ui/button";
 import { useToast } from "@/hooks/use-toast";
 
@@ -10,6 +10,7 @@ const QuoteForm = () => {
   const [submitted, setSubmitted] = useState(false);
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
+  const turnstileRef = useRef<TurnstileInstance>(null);
   const { toast } = useToast();
   // The security check is a third-party widget: it loads once the form is
   // close to the screen or someone starts filling it in, not with the page.
@@ -91,6 +92,9 @@ const QuoteForm = () => {
       setSubmitted(true);
     } catch (error) {
       console.error("Form submission error:", error);
+      // Each security check works once, so trying again needs a new one.
+      setTurnstileToken(null);
+      turnstileRef.current?.reset();
       toast({
         variant: "destructive",
         title: "Something went wrong",
@@ -255,6 +259,7 @@ const QuoteForm = () => {
       <div className="flex min-h-[65px] justify-center">
         {challengeReady ? (
           <Turnstile
+            ref={turnstileRef}
             siteKey="0x4AAAAAACmVMi3ZDLDzTYwv"
             onSuccess={(token) => setTurnstileToken(token)}
             onExpire={() => setTurnstileToken(null)}

@@ -9,18 +9,17 @@
  * outside this repository. That version only counted an enquiry as received
  * once a Supabase insert succeeded, so a paused Supabase project made the
  * whole form fail with "Something went wrong". Here the dashboard's own
- * database (D1) is the record, Supabase is optional and never fatal, and the
- * customer's photo or sketch is attached to the email rather than dropped.
+ * database (D1) is the record, nothing goes to Supabase, and the customer's
+ * photo or sketch is attached to the email rather than dropped.
  *
  * Deployed by pasting this file into the dashboard, like the design worker.
  *
  * Secrets (Workers & Pages → customshowers-contact → Settings → Variables):
- *   TURNSTILE_SECRET_KEY  required in production; skipped if unset
+ *   TURNSTILE_SECRET_KEY  the spam check: the secret of the Turnstile widget whose site key is in
+ *                         src/components/QuoteForm.tsx. Without it the check is OFF
  *   ALLOWED_ORIGIN        optional, defaults to https://customshowers.uk
  *   BUSINESS_EMAIL        optional, defaults to sales@customshowers.uk
  *   FROM_EMAIL            optional, defaults to Custom Showers Website <noreply@customshowers.uk>
- *   SUPABASE_URL          optional, with SUPABASE_SERVICE_KEY: also copies the contact to Supabase
- *   SUPABASE_SERVICE_KEY  optional
  *   RESEND_API_KEY        optional, the old email provider: only tried when Cloudflare fails
  *
  * Bindings (Settings → Bindings):
@@ -31,7 +30,7 @@
  *   FILES_KV   KV namespace "customshowers-files" — the same, where R2 is off
  */
 
-const WORKER_VERSION = "v3";
+const WORKER_VERSION = "v4";
 
 const GOOGLE_ADS_CONVERSION_ID = "18009060377";
 const GOOGLE_ADS_CONVERSION_LABEL = "XXJmCLrcKJAcEJnosYtD";
@@ -137,7 +136,7 @@ function base64ToBytes(b64) {
 }
 
 /** Keep the enquiry for the dashboard. Never throws. */
-export async function persistQuote(env, q, { emailed, supabaseOk }) {
+export async function persistQuote(env, q, { emailed }) {
   if (!env.JOBS) return null;
   const id = newQuoteId();
   const now = new Date().toISOString();
@@ -152,8 +151,8 @@ export async function persistQuote(env, q, { emailed, supabaseOk }) {
       photoRecord = { filename: safeName, key, bytes: bytes.length, type: q.photo.type };
     }
     await env.JOBS.prepare(
-      `INSERT INTO quotes (id, created_at, name, email, phone, address, service_type, message, photo_json, utm_json, status, emailed, supabase_ok)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'new', ?11, ?12)`
+      `INSERT INTO quotes (id, created_at, name, email, phone, address, service_type, message, photo_json, utm_json, status, emailed)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'new', ?11)`
     )
       .bind(
         id,
@@ -166,8 +165,7 @@ export async function persistQuote(env, q, { emailed, supabaseOk }) {
         q.message || null,
         photoRecord ? JSON.stringify(photoRecord) : null,
         JSON.stringify(q.utm),
-        emailed ? 1 : 0,
-        supabaseOk ? 1 : 0
+        emailed ? 1 : 0
       )
       .run();
     return id;
@@ -184,43 +182,9 @@ async function verifyTurnstile(token, secret) {
     body: `secret=${encodeURIComponent(secret)}&response=${encodeURIComponent(token)}`,
   });
   const data = await res.json().catch(() => ({ success: false }));
+  // "invalid-input-secret" here means the secret is wrong, not the customer.
+  if (!data.success) console.error("Turnstile refused the token", (data["error-codes"] || []).join(", "));
   return !!data.success;
-}
-
-/** The old CRM copy, kept while it is wanted. Never fatal. */
-async function copyToSupabase(env, q) {
-  if (!env.SUPABASE_URL || !env.SUPABASE_SERVICE_KEY) return false;
-  try {
-    const res = await fetch(`${env.SUPABASE_URL}/rest/v1/contacts`, {
-      method: "POST",
-      headers: {
-        apikey: env.SUPABASE_SERVICE_KEY,
-        Authorization: `Bearer ${env.SUPABASE_SERVICE_KEY}`,
-        "Content-Type": "application/json",
-        Prefer: "return=minimal",
-      },
-      body: JSON.stringify({
-        name: q.name,
-        email: q.email,
-        phone: q.phone || null,
-        address: q.address || null,
-        source: "website",
-        service_type: q.serviceType || null,
-        message: q.message || null,
-        utm_source: q.utm.source,
-        utm_medium: q.utm.medium,
-        utm_campaign: q.utm.campaign,
-        utm_term: q.utm.term,
-        utm_content: q.utm.content,
-        gclid: q.utm.gclid,
-      }),
-    });
-    if (!res.ok) console.error("Supabase copy failed", res.status, await res.text().catch(() => ""));
-    return res.ok;
-  } catch (err) {
-    console.error("Supabase copy failed", String(err));
-    return false;
-  }
 }
 
 async function recordConversion(q) {
@@ -407,14 +371,13 @@ export default {
       if (!ok) return json({ success: false, error: "Security check failed. Please try again." }, 403, cors);
     }
 
-    const supabaseOk = await copyToSupabase(env, q);
     await recordConversion(q);
 
     const businessEmail = env.BUSINESS_EMAIL || "sales@customshowers.uk";
     const fromEmail = env.FROM_EMAIL || "Custom Showers Website <noreply@customshowers.uk>";
 
     // The dashboard copy first, so the email can carry the job number.
-    const quoteId = await persistQuote(env, q, { emailed: false, supabaseOk });
+    const quoteId = await persistQuote(env, q, { emailed: false });
 
     const emailed = await sendEmail(env, {
       from: fromEmail,
