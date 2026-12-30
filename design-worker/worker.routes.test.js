@@ -10,7 +10,22 @@ import worker from "./worker.js";
 const realFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = realFetch; });
 
-const ENV = { RESEND_API_KEY: "test-resend", TURNSTILE_SECRET_KEY: "test-secret" };
+/** Cloudflare's send_email binding: records what it is given, or fails like the real one. */
+function fakeEmail({ failFor = () => "" } = {}) {
+  const sent = [];
+  return {
+    sent,
+    send: async (message) => {
+      const code = failFor(message);
+      if (code) throw Object.assign(new Error(code), { code });
+      sent.push(message);
+      return { messageId: "id" };
+    },
+  };
+}
+
+const ENV = { TURNSTILE_SECRET_KEY: "test-secret", get EMAIL() { return mail; } };
+let mail = fakeEmail();
 
 function enquiry(extra = {}) {
   return new Request("https://worker.test/", {
@@ -29,6 +44,7 @@ function enquiry(extra = {}) {
 
 function mockFetch({ turnstileSuccess = true } = {}) {
   const calls = [];
+  mail = fakeEmail();
   globalThis.fetch = async (url, init) => {
     calls.push({ url: String(url), init });
     if (String(url).includes("turnstile")) {
@@ -47,23 +63,24 @@ test("enquiry: missing token is let through and flagged 'Security check did not 
   assert.notStrictEqual(res.status, 403);
   assert.strictEqual(res.status, 200);
   assert.ok(!calls.some(c => c.url.includes("turnstile")), "no siteverify call without a token");
-  const workshop = calls.find(c => c.url.includes("resend") && c.init.body.includes("Security check did not run"));
+  const workshop = mail.sent.find(m => m.html.includes("Security check did not run"));
   assert.ok(workshop, "workshop email carries the skipped-challenge warning");
 });
 
 test("enquiry: invalid token is still rejected with 400", async () => {
-  const calls = mockFetch({ turnstileSuccess: false });
+  mockFetch({ turnstileSuccess: false });
   const res = await worker.fetch(enquiry({ turnstileToken: "bad" }), ENV);
   assert.strictEqual(res.status, 400);
   assert.match((await res.json()).error, /Security check failed/);
-  assert.ok(!calls.some(c => c.url.includes("resend")), "no email sent");
+  assert.strictEqual(mail.sent.length, 0, "no email sent");
 });
 
 test("enquiry: valid token sends without the warning", async () => {
-  const calls = mockFetch();
+  mockFetch();
   const res = await worker.fetch(enquiry({ turnstileToken: "good" }), ENV);
   assert.strictEqual(res.status, 200);
-  assert.ok(!calls.some(c => c.url.includes("resend") && c.init.body.includes("Security check did not run")));
+  assert.strictEqual(mail.sent.length, 2);
+  assert.ok(!mail.sent.some(m => m.html.includes("Security check did not run")));
 });
 
 for (const path of ["/analyse", "/suggest"]) {
@@ -153,4 +170,67 @@ test("enquiry: without bindings the worker only emails, as before", async () => 
   const res = await worker.fetch(enquiryFromFreshIp(), ENV);
   assert.strictEqual(res.status, 200);
   assert.strictEqual((await res.json()).jobId, null);
+});
+
+// ── Sending through Cloudflare ───────────────────────────────────────────────
+
+test("enquiry: the workshop gets the photos too, the customer only the drawings", async () => {
+  const calls = mockFetch();
+  const res = await worker.fetch(
+    enquiryFromFreshIp({
+      attachments: [
+        { filename: "plan-view.png", content: btoa("png-bytes") },
+        { filename: "measured-height.jpg", content: btoa("jpg-bytes") },
+      ],
+    }),
+    ENV
+  );
+  assert.strictEqual(res.status, 200);
+  const [workshop, customer] = mail.sent;
+  assert.deepStrictEqual(workshop.from, { email: "noreply@customshowers.uk", name: "Custom Showers" });
+  assert.strictEqual(workshop.to, "sales@customshowers.uk");
+  assert.strictEqual(workshop.replyTo, "test@example.com");
+  assert.deepStrictEqual(workshop.attachments.map((a) => [a.filename, a.type, a.disposition]), [
+    ["plan-view.png", "image/png", "attachment"],
+    ["measured-height.jpg", "image/jpeg", "attachment"],
+  ]);
+  assert.strictEqual(customer.to, "test@example.com");
+  assert.deepStrictEqual(customer.attachments.map((a) => a.filename), ["plan-view.png"]);
+  assert.ok(workshop.text && !/<\w/.test(workshop.text), "a plain text half with no tags");
+  assert.ok(!calls.some((c) => c.url.includes("resend")), "Resend is not used");
+});
+
+test("enquiry: a customer address Cloudflare refuses does not fail the design", async () => {
+  mockFetch();
+  mail = fakeEmail({ failFor: (m) => (m.to === "test@example.com" ? "E_DELIVERY_FAILED" : "") });
+  const res = await worker.fetch(enquiryFromFreshIp(), ENV);
+  assert.strictEqual(res.status, 200);
+  assert.strictEqual(mail.sent.length, 1, "the workshop still got it");
+});
+
+test("enquiry: a list of customer addresses is never sent as a list", async () => {
+  mockFetch();
+  const customer = { name: "Test Customer", email: ["a@example.com", "b@example.com"] };
+  await worker.fetch(enquiryFromFreshIp({ customer }), ENV);
+  assert.ok(mail.sent.length > 0 && mail.sent.every((m) => typeof m.to === "string"));
+});
+
+test("enquiry: when the workshop email cannot go, the reply says what to fix", async () => {
+  mockFetch();
+  mail = fakeEmail({ failFor: () => "E_SENDER_DOMAIN_NOT_AVAILABLE" });
+  const refused = await worker.fetch(enquiryFromFreshIp(), ENV);
+  assert.strictEqual(refused.status, 502);
+  assert.match((await refused.json()).error, /not switched on in Email Service/);
+  const unbound = await worker.fetch(enquiryFromFreshIp(), { TURNSTILE_SECRET_KEY: "test-secret" });
+  assert.strictEqual(unbound.status, 502);
+  assert.match((await unbound.json()).error, /No EMAIL binding/);
+});
+
+test("enquiry: Resend is the spare while its key is still there", async () => {
+  const calls = mockFetch();
+  mail = fakeEmail({ failFor: () => "E_DAILY_LIMIT_EXCEEDED" });
+  const res = await worker.fetch(enquiryFromFreshIp(), { TURNSTILE_SECRET_KEY: "test-secret", EMAIL: mail, RESEND_API_KEY: "re_test" });
+  assert.strictEqual(res.status, 200);
+  const sent = calls.filter((c) => c.url.includes("resend")).map((c) => JSON.parse(c.init.body));
+  assert.deepStrictEqual(sent.map((m) => m.to), [["sales@customshowers.uk"], ["test@example.com"]]);
 });

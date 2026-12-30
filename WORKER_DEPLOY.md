@@ -17,7 +17,7 @@ no build step and no bundler — `design-worker/worker.js` is the whole thing.
 | URL | `https://customshowers-design.vcwvk4sm9m.workers.dev` |
 | File to paste | `design-worker/worker.js` from this repository |
 | Currently live | Check the URL to see the version |
-| This file | **v14** |
+| This file | **v16** |
 
 ## New in v14
 
@@ -50,10 +50,10 @@ https://customshowers-design.vcwvk4sm9m.workers.dev
 It should answer:
 
 ```
-customshowers-design v14 — this endpoint only accepts POST from the configurator.
+customshowers-design v16 — this endpoint only accepts POST from the configurator.
 ```
 
-A **405 Method Not Allowed** page showing **v14** is the correct, healthy
+A **405 Method Not Allowed** page showing **v16** is the correct, healthy
 response — the Worker only accepts POST from the configurator, and the version
 string is there precisely so a browser visit confirms which paste is live.
 
@@ -67,7 +67,7 @@ The Worker already has these set, and they are **not** in the file:
 
 | Variable | Purpose |
 | --- | --- |
-| `RESEND_API_KEY` | Sends the email. Without it every enquiry fails. |
+| `RESEND_API_KEY` | Optional. The old email provider, only tried when Cloudflare fails. |
 | `TURNSTILE_SECRET_KEY` | Pairs with the site key in `src/configurator/tenant.ts`. |
 | `GEMINI_API_KEY` | Optional. Enables photo recognition features (/analyse and /suggest endpoints). |
 | `BUSINESS_EMAIL` | Optional. Defaults to sales@customshowers.uk. |
@@ -127,8 +127,9 @@ The Worker names its own faults rather than returning a generic error.
 
 | What the browser shows | What it means |
 | --- | --- |
-| `Could not send the email. The RESEND_API_KEY on this worker is missing or wrong.` | Resend rejected the key. |
-| `Resend refused the sender address...` | The domain in `FROM_EMAIL` is not verified in Resend. |
+| `Could not send the email. No EMAIL binding is set on this worker.` | Settings → Bindings → add *Send email*, named `EMAIL`. |
+| `Cloudflare refused the sender address...` | The domain in `FROM_EMAIL` is not switched on under Compute → Email Service → Email Sending. |
+| `The Cloudflare sending limit has been reached.` | The account's daily sending limit. It is under Email Service, and can be raised from Settings → Limits. |
 | `Security check failed. The TURNSTILE_SECRET_KEY on this worker does not match the site key...` | The secret and the site key are from different Turnstile widgets. They only work as the pair Turnstile issued. |
 | `Too many designs sent from here just now.` | Rate limit: 5 per IP per 10 minutes. Expected while testing — wait it out. |
 
@@ -151,3 +152,18 @@ Without the bindings the worker behaves exactly as v14.1. With them, the
 response gains a `jobId` and the job appears in the dashboard. A database
 problem never fails an enquiry that has been emailed. Full set-up:
 `docs/ADMIN_DASHBOARD.md`.
+
+---
+
+## v16: email through Cloudflare
+
+Version 16 of this worker and version 3 of `customshowers-contact` send
+through Cloudflare Email Service instead of Resend. Both need one binding
+under Settings → Bindings:
+
+| Type | Variable name |
+|---|---|
+| Send email | `EMAIL` |
+
+`RESEND_API_KEY` is only tried when Cloudflare fails. Once the Resend account
+is closed, delete the key from both workers.

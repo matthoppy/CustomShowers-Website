@@ -4,6 +4,11 @@ compatibility_date = "2024-09-23"
 
 # Secrets are set in the Cloudflare dashboard, never here. See the header of
 # worker.js for the list. Bindings below are the same as the design worker's.
+# Email goes out through Cloudflare Email Service. customshowers.uk is switched
+# on for sending there: Compute → Email Service → Email Sending.
+[[send_email]]
+name = "EMAIL"
+
 [[d1_databases]]
 binding = "JOBS"
 database_name = "customshowers"

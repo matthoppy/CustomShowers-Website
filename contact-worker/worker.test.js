@@ -44,7 +44,20 @@ function mockFetch({ turnstile = true, resend = true, supabase = true } = {}) {
   return calls;
 }
 
-const ENV = { RESEND_API_KEY: "re_test", TURNSTILE_SECRET_KEY: "ts_test" };
+/** Cloudflare's send_email binding: records what it is given, or fails like the real one. */
+function fakeEmail({ fail = "" } = {}) {
+  const sent = [];
+  return {
+    sent,
+    send: async (message) => {
+      if (fail) throw Object.assign(new Error(fail), { code: fail });
+      sent.push(message);
+      return { messageId: "id" };
+    },
+  };
+}
+
+const ENV = { TURNSTILE_SECRET_KEY: "ts_test" };
 const form = {
   name: "Jo Bloggs",
   email: "jo@example.com",
@@ -73,7 +86,8 @@ test("a good enquiry is kept, emailed with the photo attached, and the quote num
   const calls = mockFetch();
   const runs = [];
   const puts = [];
-  const env = { ...ENV, JOBS: fakeD1(runs), FILES_KV: { put: async (key, bytes, opts) => puts.push({ key, bytes: bytes.length, opts }) } };
+  const EMAIL = fakeEmail();
+  const env = { ...ENV, EMAIL, JOBS: fakeD1(runs), FILES_KV: { put: async (key, bytes, opts) => puts.push({ key, bytes: bytes.length, opts }) } };
   const res = await worker.fetch(request({ ...form, photo: { name: "my sketch.png", type: "image/png", data: btoa("png") } }), env);
   const body = await res.json();
   assert.strictEqual(res.status, 200);
@@ -82,17 +96,26 @@ test("a good enquiry is kept, emailed with the photo attached, and the quote num
   assert.strictEqual(puts[0].key, `quotes/${body.quoteId}/my_sketch.png`);
   assert.ok(runs[0].sql.includes("INSERT INTO quotes"));
   assert.ok(runs[1].sql.includes("UPDATE quotes SET emailed = 1"));
-  const mails = calls.filter((c) => c.url.includes("resend.com")).map((c) => JSON.parse(c.init.body));
-  assert.strictEqual(mails.length, 2);
-  assert.ok(mails[0].subject.includes(body.quoteId));
-  assert.strictEqual(mails[0].attachments[0].filename, "my sketch.png");
+  const [workshop, customer] = EMAIL.sent;
+  assert.strictEqual(EMAIL.sent.length, 2);
+  assert.ok(workshop.subject.includes(body.quoteId));
+  assert.deepStrictEqual(workshop.from, { email: "noreply@customshowers.uk", name: "Custom Showers Website" });
+  assert.strictEqual(workshop.to, "sales@customshowers.uk");
+  assert.strictEqual(workshop.replyTo, "jo@example.com");
+  assert.deepStrictEqual(workshop.attachments, [
+    { filename: "my sketch.png", content: btoa("png"), type: "image/png", disposition: "attachment" },
+  ]);
+  assert.match(workshop.text, /Name Jo Bloggs\n/);
+  assert.ok(!/[<>]/.test(workshop.text), "no tags left in the plain text");
+  assert.strictEqual(customer.to, "jo@example.com");
+  assert.ok(!calls.some((c) => c.url.includes("resend.com")), "Resend is not used");
   assert.ok(calls.some((c) => c.url.includes("googleadservices.com")));
 });
 
 test("a paused Supabase does not fail the form any more", async () => {
   mockFetch({ supabase: false });
   const runs = [];
-  const env = { ...ENV, SUPABASE_URL: "https://x.supabase.co", SUPABASE_SERVICE_KEY: "k", JOBS: fakeD1(runs) };
+  const env = { ...ENV, EMAIL: fakeEmail(), SUPABASE_URL: "https://x.supabase.co", SUPABASE_SERVICE_KEY: "k", JOBS: fakeD1(runs) };
   const res = await worker.fetch(request(form), env);
   assert.strictEqual(res.status, 200);
   assert.strictEqual(runs[0].args[11], 0, "supabase_ok recorded as false");
@@ -100,11 +123,43 @@ test("a paused Supabase does not fail the form any more", async () => {
 
 test("without a database the email alone counts as received; with neither it fails", async () => {
   mockFetch();
-  const res = await worker.fetch(request(form), ENV);
+  const res = await worker.fetch(request(form), { ...ENV, EMAIL: fakeEmail() });
   assert.strictEqual((await res.json()).success, true);
-  mockFetch({ resend: false });
-  const dead = await worker.fetch(request(form), { ...ENV, JOBS: fakeD1([], { fail: true }) });
+  const dead = await worker.fetch(request(form), {
+    ...ENV,
+    EMAIL: fakeEmail({ fail: "E_DELIVERY_FAILED" }),
+    JOBS: fakeD1([], { fail: true }),
+  });
   assert.strictEqual(dead.status, 500);
+});
+
+test("a failed email never loses an enquiry the database has kept", async () => {
+  mockFetch();
+  const runs = [];
+  const res = await worker.fetch(request(form), {
+    ...ENV,
+    EMAIL: fakeEmail({ fail: "E_SENDER_DOMAIN_NOT_AVAILABLE" }),
+    JOBS: fakeD1(runs),
+  });
+  assert.strictEqual(res.status, 200);
+  assert.ok(!runs.some((r) => r.sql.includes("SET emailed = 1")), "not marked as emailed");
+});
+
+test("Resend is the spare while its key is still there", async () => {
+  const calls = mockFetch();
+  const EMAIL = fakeEmail({ fail: "E_DAILY_LIMIT_EXCEEDED" });
+  const res = await worker.fetch(request(form), { ...ENV, EMAIL, RESEND_API_KEY: "re_test" });
+  assert.strictEqual((await res.json()).success, true);
+  const mails = calls.filter((c) => c.url.includes("resend.com")).map((c) => JSON.parse(c.init.body));
+  assert.deepStrictEqual(mails.map((m) => m.to), [["sales@customshowers.uk"], ["jo@example.com"]]);
+  assert.strictEqual(mails[0].reply_to, "jo@example.com");
+});
+
+test("a photo with a malformed type is still attached", async () => {
+  mockFetch();
+  const EMAIL = fakeEmail();
+  await worker.fetch(request({ ...form, photo: { name: "x", type: "not a type", data: "aGk=" } }), { ...ENV, EMAIL });
+  assert.strictEqual(EMAIL.sent[0].attachments[0].type, "application/octet-stream");
 });
 
 test("a bad or missing security token is refused before anything is kept", async () => {

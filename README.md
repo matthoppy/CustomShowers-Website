@@ -39,14 +39,14 @@ A complete e-commerce platform for custom frameless glass shower enclosures with
 - **Database**: Supabase (PostgreSQL)
 - **Authentication**: Session-based admin auth
 - **Payments**: Stripe (UK/GBP)
-- **Email**: Resend, called from a Cloudflare Worker
+- **Email**: Cloudflare Email Service, from the two Workers (Resend only as a spare until its account is closed)
 - **Routing**: React Router
 - **State Management**: React Context API
 - **Deployment**: Cloudflare Pages (site) + Cloudflare Workers (enquiry handler)
 
 > The site moved off Netlify to Cloudflare Pages — see `CLOUDFLARE-DEPLOY.md`.
 > The shower configurator does **not** use Supabase: its enquiries go to the
-> `customshowers-design` Worker, which calls Resend directly.
+> `customshowers-design` Worker, which emails them through Cloudflare Email Service.
 
 ## Project Structure
 
@@ -162,10 +162,14 @@ Settings → Variables and Secrets):
 
 | Secret | |
 |---|---|
-| `RESEND_API_KEY` | required — the same key the contact worker uses |
 | `TURNSTILE_SECRET_KEY` | required — pairs with the site key in `tenant.ts` |
 | `BUSINESS_EMAIL` | optional, defaults to `sales@customshowers.uk` |
 | `FROM_EMAIL` | optional, defaults to `noreply@customshowers.uk` |
+| `RESEND_API_KEY` | optional, the old provider, only tried when Cloudflare fails |
+
+Email needs the `EMAIL` binding (type *Send email*), which `wrangler.toml`
+adds, and customshowers.uk switched on under Compute → Email Service → Email
+Sending.
 
 The worker must be live before the Send button works. Send one real test
 enquiry to yourself and check both emails arrive with the two PNGs attached.

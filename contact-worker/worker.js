@@ -15,21 +15,23 @@
  * Deployed by pasting this file into the dashboard, like the design worker.
  *
  * Secrets (Workers & Pages → customshowers-contact → Settings → Variables):
- *   RESEND_API_KEY        required to email; the enquiry is still kept without it
  *   TURNSTILE_SECRET_KEY  required in production; skipped if unset
  *   ALLOWED_ORIGIN        optional, defaults to https://customshowers.uk
  *   BUSINESS_EMAIL        optional, defaults to sales@customshowers.uk
  *   FROM_EMAIL            optional, defaults to Custom Showers Website <noreply@customshowers.uk>
  *   SUPABASE_URL          optional, with SUPABASE_SERVICE_KEY: also copies the contact to Supabase
  *   SUPABASE_SERVICE_KEY  optional
+ *   RESEND_API_KEY        optional, the old email provider: only tried when Cloudflare fails
  *
  * Bindings (Settings → Bindings):
+ *   EMAIL      Send email   Cloudflare Email Service, sending as customshowers.uk;
+ *                           the enquiry is still kept without it
  *   JOBS       D1 database  "customshowers"       — the quotes table
  *   FILES      R2 bucket    "customshowers-files" — the photo, or
  *   FILES_KV   KV namespace "customshowers-files" — the same, where R2 is off
  */
 
-const WORKER_VERSION = "v2";
+const WORKER_VERSION = "v3";
 
 const GOOGLE_ADS_CONVERSION_ID = "18009060377";
 const GOOGLE_ADS_CONVERSION_LABEL = "XXJmCLrcKJAcEJnosYtD";
@@ -281,17 +283,93 @@ function customerHtml(q, businessEmail) {
     </div>`;
 }
 
-async function sendEmail(env, payload) {
+/** "Custom Showers <noreply@customshowers.uk>" as the parts Cloudflare wants. */
+function parseAddress(value) {
+  const m = /^\s*(.*?)\s*<([^<>]+)>\s*$/.exec(value);
+  if (!m) return value.trim();
+  const name = m[1].replace(/^"|"$/g, "");
+  return name ? { email: m[2].trim(), name } : m[2].trim();
+}
+
+/** The plain text half of the email, for inboxes and spam filters that want one. */
+function htmlToText(html) {
+  return html
+    .replace(/<\/(?:p|div|h[1-6]|tr|table)>|<br\s*\/?>/gi, "\n")
+    .replace(/<\/t[dh]>/gi, "  ")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, "&")
+    .replace(/[ \t]+/g, " ")
+    .replace(/ ?\n[ \n]*/g, "\n")
+    .trim();
+}
+
+/** A photo's own type if it is a real one: a malformed type would sink the whole email. */
+function mimeType(type) {
+  return /^[\w.+-]+\/[\w.+-]+$/.test(type || "") ? type : "application/octet-stream";
+}
+
+async function sendWithCloudflare(env, mail) {
+  await env.EMAIL.send({
+    from: parseAddress(mail.from),
+    to: mail.to,
+    ...(mail.replyTo ? { replyTo: mail.replyTo } : {}),
+    subject: mail.subject.replace(/\s+/g, " ").trim(),
+    html: mail.html,
+    text: htmlToText(mail.html),
+    attachments: (mail.attachments || []).map((a) => ({
+      filename: a.filename,
+      content: a.content,
+      type: mimeType(a.type),
+      disposition: "attachment",
+    })),
+  });
+}
+
+/** The old provider, kept as a spare until its account is closed. */
+async function sendWithResend(env, mail) {
   const res = await fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${env.RESEND_API_KEY}` },
-    body: JSON.stringify(payload),
+    body: JSON.stringify({
+      from: mail.from,
+      to: [mail.to],
+      ...(mail.replyTo ? { reply_to: mail.replyTo } : {}),
+      subject: mail.subject,
+      html: mail.html,
+      ...(mail.attachments?.length
+        ? { attachments: mail.attachments.map(({ filename, content }) => ({ filename, content })) }
+        : {}),
+    }),
   });
-  if (!res.ok) {
-    console.error("Resend rejected the message", res.status, await res.text().catch(() => ""));
-    return false;
+  if (!res.ok) throw new Error(`Resend returned ${res.status}: ${await res.text().catch(() => "")}`);
+}
+
+/** Send one email. Never throws: true once a provider has taken it. */
+async function sendEmail(env, mail) {
+  if (env.EMAIL) {
+    try {
+      await sendWithCloudflare(env, mail);
+      return true;
+    } catch (err) {
+      console.error("Cloudflare could not send the email", err?.code || "", String(err));
+    }
   }
-  return true;
+  if (env.RESEND_API_KEY) {
+    try {
+      await sendWithResend(env, mail);
+      return true;
+    } catch (err) {
+      console.error("Resend could not send the email", String(err));
+    }
+  }
+  if (!env.EMAIL && !env.RESEND_API_KEY) {
+    console.error("No EMAIL binding on this worker; the enquiry was not emailed");
+  }
+  return false;
 }
 
 export default {
@@ -338,33 +416,29 @@ export default {
     // The dashboard copy first, so the email can carry the job number.
     const quoteId = await persistQuote(env, q, { emailed: false, supabaseOk });
 
-    let emailed = false;
-    if (env.RESEND_API_KEY) {
-      const attachments =
-        q.photo && !q.photo.tooBig ? [{ filename: q.photo.name, content: q.photo.data }] : [];
-      emailed = await sendEmail(env, {
-        from: fromEmail,
-        to: [businessEmail],
-        reply_to: q.email,
-        subject: `New enquiry from ${q.name}${quoteId ? ` (${quoteId})` : ""}`,
-        html: businessHtml(q, quoteId),
-        ...(attachments.length ? { attachments } : {}),
-      });
-      await sendEmail(env, {
-        from: fromEmail,
-        to: [q.email],
-        subject: "We've received your quote request — Custom Showers",
-        html: customerHtml(q, businessEmail),
-      });
-      if (emailed && quoteId && env.JOBS) {
-        try {
-          await env.JOBS.prepare(`UPDATE quotes SET emailed = 1 WHERE id = ?1`).bind(quoteId).run();
-        } catch (err) {
-          console.error("Could not mark the quote as emailed", String(err));
-        }
+    const emailed = await sendEmail(env, {
+      from: fromEmail,
+      to: businessEmail,
+      replyTo: q.email,
+      subject: `New enquiry from ${q.name}${quoteId ? ` (${quoteId})` : ""}`,
+      html: businessHtml(q, quoteId),
+      attachments:
+        q.photo && !q.photo.tooBig
+          ? [{ filename: q.photo.name, content: q.photo.data, type: q.photo.type }]
+          : [],
+    });
+    await sendEmail(env, {
+      from: fromEmail,
+      to: q.email,
+      subject: "We've received your quote request — Custom Showers",
+      html: customerHtml(q, businessEmail),
+    });
+    if (emailed && quoteId && env.JOBS) {
+      try {
+        await env.JOBS.prepare(`UPDATE quotes SET emailed = 1 WHERE id = ?1`).bind(quoteId).run();
+      } catch (err) {
+        console.error("Could not mark the quote as emailed", String(err));
       }
-    } else {
-      console.error("No RESEND_API_KEY on this worker; the enquiry was kept but not emailed");
     }
 
     // Received means kept or emailed. Only when neither happened is it lost,

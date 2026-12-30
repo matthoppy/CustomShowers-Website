@@ -16,7 +16,7 @@ no build step and no bundler — `design-worker/worker.paste.js` is the whole th
 | Worker name | `customshowers-design` (exact — the configurator posts to it by name) |
 | URL | `https://customshowers-design.vcwvk4sm9m.workers.dev` |
 | File to paste | `design-worker/worker.paste.js` from this repository |
-| Current version | **v14.1** |
+| Current version | **v16** |
 
 ---
 
@@ -42,10 +42,10 @@ https://customshowers-design.vcwvk4sm9m.workers.dev
 It should answer:
 
 ```
-customshowers-design v14.1 — this endpoint only accepts POST from the configurator.
+customshowers-design v16 — this endpoint only accepts POST from the configurator.
 ```
 
-A **405 Method Not Allowed** page showing **v14.1** is the correct, healthy
+A **405 Method Not Allowed** page showing **v16** is the correct, healthy
 response — the Worker only accepts POST from the configurator, and the version
 string is there precisely so a browser visit confirms which paste is live.
 
@@ -62,7 +62,6 @@ does not affect them.
 
 | Variable | Purpose |
 | --- | --- |
-| `RESEND_API_KEY` | Sends the email. Without it every enquiry fails. |
 | `TURNSTILE_SECRET_KEY` | Pairs with the site key in `src/configurator/tenant.ts`. |
 
 ### Optional Secrets
@@ -72,6 +71,7 @@ does not affect them.
 | `GEMINI_API_KEY` | Enables photo recognition features (/analyse and /suggest endpoints). | None (features disabled) |
 | `BUSINESS_EMAIL` | Destination for workshop notifications. | sales@customshowers.uk |
 | `FROM_EMAIL` | Sender address for emails. | noreply@customshowers.uk |
+| `RESEND_API_KEY` | The old email provider, only tried when Cloudflare fails. | None |
 
 ### Optional Environment Variables
 
@@ -111,6 +111,15 @@ Turnstile key in particular must be the exact pair of the site key the page
 uses, or every submission is rejected with "Security check failed".
 
 ---
+
+## Changes in v16
+
+- **Email goes through Cloudflare Email Service** instead of Resend. It needs
+  one binding: Settings → Bindings → **Send email**, named `EMAIL`. There is no
+  key to keep. `RESEND_API_KEY` is only tried when Cloudflare fails, and can be
+  deleted once the Resend account is closed.
+- If the customer's own copy cannot be sent, the design still counts as
+  received, because the workshop already has it.
 
 ## Changes in v14.1
 
@@ -253,8 +262,9 @@ The Worker names its own faults rather than returning a generic error.
 
 | What the browser shows | What it means |
 | --- | --- |
-| `Could not send the email. The RESEND_API_KEY on this worker is missing or wrong.` | Resend rejected the key. |
-| `Resend refused the sender address...` | The domain in `FROM_EMAIL` is not verified in Resend. |
+| `Could not send the email. No EMAIL binding is set on this worker.` | Settings → Bindings → add *Send email*, named `EMAIL`. |
+| `Cloudflare refused the sender address...` | The domain in `FROM_EMAIL` is not switched on under Compute → Email Service → Email Sending. |
+| `The Cloudflare sending limit has been reached.` | The account's daily sending limit. It is under Email Service, and can be raised from Settings → Limits. |
 | `Security check failed. The TURNSTILE_SECRET_KEY on this worker does not match the site key...` | The secret and the site key are from different Turnstile widgets. |
 | `Too many designs sent from here just now.` | Rate limit: 5 per IP per 10 minutes. Wait it out. |
 | `{ "available": false, "reason": "Feature not configured" }` | GEMINI_API_KEY is not set (Gemini endpoints only). |
