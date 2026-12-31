@@ -1,5 +1,5 @@
 /**
- * The quote form handler: kept in D1, emailed, never dependent on Supabase.
+ * The quote form handler: checked for spam, kept in D1 and emailed.
  * Run with: node contact-worker/worker.test.js
  */
 import { test, afterEach } from "node:test";
@@ -31,14 +31,13 @@ function fakeD1(runs, { fail = false } = {}) {
   };
 }
 
-function mockFetch({ turnstile = true, resend = true, supabase = true } = {}) {
+function mockFetch({ turnstile = true, resend = true } = {}) {
   const calls = [];
   globalThis.fetch = async (url, init) => {
     const u = String(url);
     calls.push({ url: u, init });
     if (u.includes("turnstile")) return new Response(JSON.stringify({ success: turnstile }));
     if (u.includes("resend.com")) return new Response(JSON.stringify({ id: "mail" }), { status: resend ? 200 : 500 });
-    if (u.includes("supabase")) return new Response(supabase ? "" : "paused", { status: supabase ? 201 : 503 });
     return new Response("", { status: 200 });
   };
   return calls;
@@ -110,15 +109,18 @@ test("a good enquiry is kept, emailed with the photo attached, and the quote num
   assert.strictEqual(customer.to, "jo@example.com");
   assert.ok(!calls.some((c) => c.url.includes("resend.com")), "Resend is not used");
   assert.ok(calls.some((c) => c.url.includes("googleadservices.com")));
+  const check = calls.find((c) => c.url.includes("turnstile"));
+  assert.strictEqual(check.init.body, "secret=ts_test&response=tok", "the form's token is checked with Cloudflare");
 });
 
-test("a paused Supabase does not fail the form any more", async () => {
-  mockFetch({ supabase: false });
+test("nothing is copied to Supabase, even with its old settings still there", async () => {
+  const calls = mockFetch();
   const runs = [];
   const env = { ...ENV, EMAIL: fakeEmail(), SUPABASE_URL: "https://x.supabase.co", SUPABASE_SERVICE_KEY: "k", JOBS: fakeD1(runs) };
   const res = await worker.fetch(request(form), env);
   assert.strictEqual(res.status, 200);
-  assert.strictEqual(runs[0].args[11], 0, "supabase_ok recorded as false");
+  assert.ok(!calls.some((c) => c.url.includes("supabase")));
+  assert.strictEqual(runs[0].args.length, (runs[0].sql.match(/\?\d+/g) || []).length, "one value for every placeholder");
 });
 
 test("without a database the email alone counts as received; with neither it fails", async () => {
