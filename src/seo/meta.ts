@@ -231,7 +231,7 @@ export const DESIGN: PageMeta = page({
 
 export const TERMS: PageMeta = page({
   path: '/terms-of-trade',
-  title: 'Terms of Trade | Custom Showers',
+  title: 'Terms of Sale | Custom Showers',
   description: 'The terms that apply to quotes, orders, delivery and warranty for Custom Showers bespoke shower enclosures.',
   jsonLd: siteLd(),
   lastmod: '2026-03-01',
