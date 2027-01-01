@@ -70,7 +70,6 @@ export function organisationLd(): Record<string, unknown> {
   if (business.telephone) ld.telephone = business.telephone;
   if (business.address) ld.address = { '@type': 'PostalAddress', ...business.address };
   if (business.sameAs.length) ld.sameAs = business.sameAs;
-  if (business.additionalProperty) ld.additionalProperty = business.additionalProperty;
   return ld;
 }
 
@@ -147,10 +146,10 @@ export const HOME: PageMeta = page({
   path: '/',
   title: 'Bespoke Frameless Shower Enclosures | Custom Showers London',
   description:
-    'Bespoke frameless shower enclosures in 10mm toughened glass, made to your measurements. Supply only across the UK with installation guides; survey and design in London.',
+    'Bespoke frameless shower enclosures in 10mm toughened glass, made to your measurements. Supply only, delivered across the UK with installation guides for your own fitter.',
   jsonLd: [...siteLd(), faqLd()],
   preload: [siteImages.hero.src],
-  lastmod: '2026-11-06',
+  lastmod: '2027-01-01',
   changefreq: 'weekly',
   priority: 1,
 });
@@ -162,8 +161,8 @@ function supplyOnlyFaqLd(): Record<string, unknown> {
     mainEntity: [
       {
         '@type': 'Question',
-        name: 'Do I need to be in London?',
-        acceptedAnswer: { '@type': 'Answer', text: 'No. We supply across the entire UK. Delivery is available nationwide.' },
+        name: 'Do you come out to measure?',
+        acceptedAnswer: { '@type': 'Answer', text: 'No. You or your fitter measure, using our step-by-step online guide. We supply the glass and hardware and deliver anywhere in the UK.' },
       },
       {
         '@type': 'Question',
@@ -200,7 +199,7 @@ export const SUPPLY_ONLY: PageMeta = page({
   description:
     'Order a made-to-measure frameless shower enclosure for your own fitter to install. Send your measurements, get an itemised quote, and have it delivered anywhere in the UK in 2 to 4 weeks.',
   jsonLd: [...siteLd(), serviceLd(), supplyOnlyFaqLd(), breadcrumbLd([{ name: 'Home', path: '/' }, { name: 'Supply only', path: '/supply-only' }])],
-  lastmod: '2026-11-06',
+  lastmod: '2027-01-01',
   changefreq: 'monthly',
   priority: 0.8,
 });

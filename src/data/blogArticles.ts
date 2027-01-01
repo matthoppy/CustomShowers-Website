@@ -121,7 +121,7 @@ Wipe down hinges and handles with a damp cloth regularly. For brushed or matt bl
     date: "15 January 2026",
     readTime: "4 min read",
     category: "Buying Guide",
-    content: `When ordering a bespoke frameless shower enclosure on a supply-only basis, you take the measurements (or arrange a survey), we manufacture the glass and hardware to your specification, and your own bathroom fitter installs it.
+    content: `When ordering a bespoke frameless shower enclosure on a supply-only basis, you or your fitter take the measurements, we manufacture the glass and hardware to your specification, and your own bathroom fitter installs it.
 
 ## What's Included
 
@@ -129,7 +129,7 @@ You receive all glass panels cut to size, hinges, channels or wall profiles, han
 
 ## How It Works
 
-You send us your measurements — either from your own site visit or from your bathroom fitter. We review them, advise on any issues (out-of-plumb walls, access constraints, plumbing clashes), and provide a detailed quote.
+You send us your measurements — taken by you or your bathroom fitter. We review them, advise on any issues (out-of-plumb walls, access constraints, plumbing clashes), and provide a detailed quote.
 
 Once you accept the quote and pay in full, we manufacture your glass. Lead time is typically 2–4 weeks. The glass arrives in purpose-built A-frames designed to protect it in transit. You'll receive tracking and a delivery window.
 
@@ -139,7 +139,7 @@ Your installer fits the glass following the instructions we provide. We're avail
 
 **You have a trusted installer**: If you're already working with a bathroom fitter you trust, supply-only means they install our glass — you don't pay for labour you don't need.
 
-**Available nationwide**: We supply across the entire UK. Our survey service covers London and surrounding areas, but supply-only orders ship anywhere.
+**Available nationwide**: We deliver anywhere in the UK.
 
 **Same quality glass**: Identical 10mm toughened safety glass, premium hardware, and precise manufacturing — regardless of who installs it.
 
