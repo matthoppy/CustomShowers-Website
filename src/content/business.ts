@@ -28,10 +28,6 @@ export const business = {
   sameAs: [] as string[],
   /** Area served - UK-wide supply */
   areaServed: { '@type': 'Country', name: 'United Kingdom' },
-  /** Service areas where we have strongest presence */
-  additionalProperty: [
-    { '@type': 'PropertyValue', name: 'Primary Service Area', value: 'London and South East England' },
-  ],
   openingHours: [{ days: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'], opens: '09:00', closes: '17:30' }],
   priceRange: '££-£££',
   description:

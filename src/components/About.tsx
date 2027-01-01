@@ -6,7 +6,7 @@ const About = () => {
     "Expert craftsmanship and design",
     "London based and operated",
     "Premium quality glass and materials",
-    "Professional survey and technical support",
+    "Step-by-step measuring guide and technical support",
   ];
 
   return (

@@ -36,7 +36,7 @@ const steps = [
     number: "05",
     title: "Delivery Nationwide",
     description:
-      "We deliver across the UK in purpose-built A-frames designed to protect bespoke glass in transit. You'll be notified with a delivery window and tracking details. Inspect all panels on arrival — defects must be reported within 24 hours.",
+      "We deliver across the UK in purpose-built A-frames designed to protect bespoke glass in transit. You'll be notified with a delivery window and tracking details. Check everything on arrival and tell us within 48 hours, with photos, if anything is damaged or not as ordered.",
   },
   {
     number: "06",
@@ -48,9 +48,9 @@ const steps = [
 
 const faqs = [
   {
-    question: "Do I need to be in London?",
+    question: "Do you come out to measure?",
     answer:
-      "No. We supply across the entire UK. Delivery is available nationwide.",
+      "No. You or your fitter measure, using our step-by-step online guide. We supply the glass and hardware and deliver anywhere in the UK.",
   },
   {
     question: "Who installs the shower?",
@@ -150,7 +150,7 @@ const SupplyOnly = () => {
               },
               {
                 title: "Available Nationwide",
-                body: "Our full supply-and-fit service is focused on London, but supply-only orders ship anywhere in the UK.",
+                body: "Wherever you are in the UK, we deliver the glass and hardware for your fitter to install.",
               },
               {
                 title: "Same Quality Glass",
